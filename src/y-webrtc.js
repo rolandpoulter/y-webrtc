@@ -246,11 +246,15 @@ export class WebrtcConn {
  * @param {Room} room
  * @param {Uint8Array} m
  */
-const broadcastBcMessage = (room, m) => cryptoutils.encrypt(m, room.key).then(data =>
-  room.mux(() =>
-    bc.publish(room.name, data)
+const broadcastBcMessage = (room, m) => {
+  // console.log('broadcasting message', room, m,);
+  cryptoutils.encrypt(m, room.key).then(data =>
+    room.mux(() => {
+      bc.publish(room.name, data)
+      // console.log('broadcasted message', room.name, data);
+    })
   )
-)
+}
 
 /**
  * @param {Room} room
@@ -327,17 +331,42 @@ export class Room {
     this.mux = createMutex()
     this.bcconnected = false
     /**
-     * @param {ArrayBuffer} data
+     * @param {ArrayBuffer|Object} data
      */
-    this._bcSubscriber = data =>
-      cryptoutils.decrypt(new Uint8Array(data), key).then(m =>
-        this.mux(() => {
-          const reply = readMessage(this, m, () => {})
-          if (reply) {
-            broadcastBcMessage(this, encoding.toUint8Array(reply))
+    this._bcSubscriber = data => {
+      // console.log('received data via broadcastchannel', data);
+      if (data instanceof ArrayBuffer) {
+        data = new Uint8Array(data)
+      }
+      if (ArrayBuffer.isView(data)) {
+        cryptoutils.decrypt(
+          ArrayBuffer.isView(data)
+            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+            : data,
+          key
+        ).then(m =>
+          this.mux(() => {
+            const reply = readMessage(this, m, () => {})
+            if (reply) {
+              broadcastBcMessage(this, encoding.toUint8Array(reply))
+            }
+          })
+        )
+      } else if (typeof data === 'object' && data !== null && data.type === 'publish') {
+        // received publish message
+        const topicName = data.topic
+        if (topicName === this.name) {
+          const webrtcConn = this.webrtcConns.get(data.from)
+          if (webrtcConn) {
+            webrtcConn.peer.signal(data.data)
+          } else {
+            log('received signaling message from unknown peer: ', data.from)
           }
-        })
-      )
+        } else {
+          log('received publish message for unknown topic: ', topicName)
+        }
+      }
+    }
     /**
      * Listens to Yjs updates and sends them to remote peers
      *
